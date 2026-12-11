@@ -41,6 +41,100 @@ hooksecurefunc("PlaceAuctionBid", function(kind, index, amount)
     end
     pending[#pending + 1] = candidate
 end)
+local function charKey() return GetRealmName().."/"..UnitName("player") end
+local function pendingBoughtStore()
+    if type(AUCTIONATOR_BROWSER_SETTINGS) ~= "table" then AUCTIONATOR_BROWSER_SETTINGS = {} end
+    if type(AUCTIONATOR_BROWSER_SETTINGS.shoppingBought) ~= "table" then
+        AUCTIONATOR_BROWSER_SETTINGS.shoppingBought = {}
+    end
+    local key = charKey()
+    if type(AUCTIONATOR_BROWSER_SETTINGS.shoppingBought[key]) ~= "table" then
+        AUCTIONATOR_BROWSER_SETTINGS.shoppingBought[key] = {}
+    end
+    return AUCTIONATOR_BROWSER_SETTINGS.shoppingBought[key]
+end
+function Atr_GetPendingBought(itemName)
+    if type(itemName) ~= "string" then return 0 end
+    local value = tonumber(pendingBoughtStore()[itemName])
+    return value and value > 0 and value or 0
+end
+function Atr_GetAllPendingBought()
+    local copy = {}
+    for name, value in pairs(pendingBoughtStore()) do
+        if type(value) == "number" and value > 0 then copy[name] = value end
+    end
+    return copy
+end
+local function snapshotBags()
+    local counts = {}
+    for bag = 0, (NUM_BAG_SLOTS or 4) do
+        for slot = 1, (GetContainerNumSlots(bag) or 0) do
+            local link = GetContainerItemLink(bag, slot)
+            if link then
+                local name = GetItemInfo(link) or link:match("|h%[(.-)%]|h")
+                local _, count = GetContainerItemInfo(bag, slot)
+                if name and type(count) == "number" and count > 0 then
+                    counts[name] = (counts[name] or 0) + count
+                end
+            end
+        end
+    end
+    return counts
+end
+local function notifyShoppingBuy()
+    if AuctionatorRemastered.ShoppingBuy and AuctionatorRemastered.ShoppingBuy.Refresh then
+        AuctionatorRemastered.ShoppingBuy.Refresh()
+    end
+end
+local mailOpen, mailBagSnapshot = false, nil
+local function reconcileInbox()
+    if not mailOpen or not GetInboxNumItems or not GetInboxItem then return end
+    local numItems, totalItems = GetInboxNumItems()
+    if not numItems or not totalItems or numItems ~= totalItems then return end
+    local inboxCounts = {}
+    local maxAttach = ATTACHMENTS_MAX_RECEIVE or 12
+    for i = 1, numItems do
+        for attach = 1, maxAttach do
+            local name, _, count = GetInboxItem(i, attach)
+            if name and type(count) == "number" and count > 0 then
+                inboxCounts[name] = (inboxCounts[name] or 0) + count
+            end
+        end
+    end
+    local store = pendingBoughtStore()
+    local changed = false
+    for name, value in pairs(store) do
+        local inMail = inboxCounts[name] or 0
+        if type(value) ~= "number" or value <= 0 then
+            store[name] = nil
+        elseif value > inMail then
+            store[name] = inMail > 0 and inMail or nil
+            changed = true
+        end
+    end
+    if changed then notifyShoppingBuy() end
+end
+local function reconcileMailBags()
+    if not mailOpen then return end
+    local nowBags = snapshotBags()
+    if mailBagSnapshot then
+        local store = pendingBoughtStore()
+        local changed = false
+        for name, value in pairs(store) do
+            if type(value) == "number" and value > 0 then
+                local delta = (nowBags[name] or 0) - (mailBagSnapshot[name] or 0)
+                if delta > 0 then
+                    local nextVal = value - delta
+                    store[name] = nextVal > 0 and nextVal or nil
+                    changed = true
+                end
+            end
+        end
+        if changed then notifyShoppingBuy() end
+    end
+    mailBagSnapshot = nowBags
+end
+
 local events = CreateFrame("Frame")
 events:RegisterEvent("CHAT_MSG_SYSTEM")
 events:RegisterEvent("UI_ERROR_MESSAGE")
@@ -48,8 +142,16 @@ events:RegisterEvent("ADDON_ACTION_BLOCKED")
 events:RegisterEvent("ADDON_ACTION_FORBIDDEN")
 events:RegisterEvent("AUCTION_HOUSE_SHOW")
 events:RegisterEvent("AUCTION_HOUSE_CLOSED")
+events:RegisterEvent("MAIL_SHOW")
+events:RegisterEvent("MAIL_CLOSED")
+events:RegisterEvent("MAIL_INBOX_UPDATE")
+events:RegisterEvent("BAG_UPDATE")
 events:SetScript("OnEvent", function(self, event, message, action)
     expire()
+    if event=="MAIL_SHOW" then mailOpen=true;mailBagSnapshot=snapshotBags();reconcileInbox();return end
+    if event=="MAIL_CLOSED" then mailOpen=false;mailBagSnapshot=nil;return end
+    if event=="MAIL_INBOX_UPDATE" then if mailOpen then reconcileInbox() end;return end
+    if event=="BAG_UPDATE" then if mailOpen then reconcileMailBags() end;return end
     if event=="ADDON_ACTION_BLOCKED" or event=="ADDON_ACTION_FORBIDDEN" then
         if (type(message)=="string" and message:find("AuctionatorRemastered",1,true)) or
             (type(action)=="string" and action:find("PlaceAuctionBid",1,true)) then pending={} end
@@ -67,10 +169,13 @@ events:SetScript("OnEvent", function(self, event, message, action)
     if not request or not request.record then return end
     local log = ledger()
     log.records[#log.records + 1] = request.record
+    local record = request.record
+    local boughtQty = record.stackSize * record.stacks
+    local store = pendingBoughtStore()
+    store[record.name] = (tonumber(store[record.name]) or 0) + boughtQty
     if visitActive and request.visit==visitID then
-        local record=request.record
         local sum=visitItems[record.name] or {quantity=0,spent=0}
-        sum.quantity=sum.quantity+record.stackSize*record.stacks
+        sum.quantity=sum.quantity+boughtQty
         sum.spent=sum.spent+record.stackPrice*record.stacks
         visitItems[record.name]=sum
     end
@@ -80,6 +185,7 @@ events:SetScript("OnEvent", function(self, event, message, action)
     local pane = Atr_GetCurrentPane()
     if pane then pane.sortedHist = nil; pane.UINeedsUpdate = true end
     updateVisitUI()
+    notifyShoppingBuy()
 end)
 
 -- Separate visit-wide counters: the original buy progress still describes only

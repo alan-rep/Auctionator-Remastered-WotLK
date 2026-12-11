@@ -19,8 +19,26 @@ local function rowDetails(index)
   tostring(index),tostring(name),tostring(count),tostring(price),tostring(bid),
   tostring(highBidder),tostring(owner),tostring(sold),tostring(left))
 end
+local function loadStep(idx)
+ local step=batch and batch.steps and batch.steps[idx]
+ if not step then return false end
+ batch.stepIndex=idx
+ batch.stack=step.stack;batch.price=step.price;batch.seller=step.seller
+ batch.target=step.count;batch.bought=0
+ batch.page=0;batch.pass=1;batch.refreshed=false;batch.waitSince=nil;batch.snapshots={}
+ return true
+end
 local function progress()
  if not batch then return end
+ if batch.isPlan then
+  local step=batch.steps and batch.steps[batch.stepIndex]
+  if step then
+   local rem=math.max(0,step.count-batch.bought)
+   Atr_Buy_NumAvail_Text:SetText(string.format('Next: %dx%d @ %s  (Step %d/%d)',rem,step.stack,gAtrZC.priceToMoneyString(step.price),batch.stepIndex,#batch.steps))
+  end
+  Atr_Buy_Continue_Text:SetText(string.format('%d of %d items bought (%d of %d auctions)',batch.totalItemsBought,batch.totalItemsTarget,batch.totalAuctionsBought,batch.totalAuctionsTarget))
+  return
+ end
  Atr_Buy_Continue_Text:SetText(string.format(ZT('%d of %d bought so far'),batch.bought,batch.target or 0))
 end
 local function stop(message)
@@ -28,6 +46,7 @@ local function stop(message)
  batch=nil
  originalClear()
  originalCancel(message)
+ if R.ShoppingBuy and R.ShoppingBuy.Refresh then R.ShoppingBuy.Refresh()end
 end
 local function queue(page)
  if not batch then return end
@@ -35,7 +54,36 @@ local function queue(page)
  trace('queue page '..page)
  Atr_Buy_Confirm_OKBut:Disable();Atr_Buy_Confirm_OKBut:SetText(ZT('Scanning...'))
 end
-R.BuyBatch={Active=function()return batch~=nil end,QueueQuery=queue,
+local function startPlan(scan,plan)
+ if not scan or not scan.itemName or not scan.itemLink or not plan or not plan.ok or not plan.steps or #plan.steps==0 then return false end
+ local identity=R.Models.ItemIdentity.Parse(scan.itemLink)
+ if not identity then return false end
+ if batch and batch.pending then return false end
+ if GetMoney()<plan.totalCost then
+  if Atr_Error_Display then Atr_Error_Display(ZT('You do not have enough gold\n\nto make any more purchases.'))end
+  return false
+ end
+ originalClear()
+ batch={isPlan=true,name=scan.itemName,link=scan.itemLink,identity=identity,
+  steps=plan.steps,stepIndex=1,totalItemsTarget=plan.totalItems,totalItemsBought=0,
+  totalAuctionsTarget=plan.totalAuctions,totalAuctionsBought=0,totalCost=plan.totalCost,
+  page=0,pass=1,queries=0,refreshed=false,snapshots={}}
+ loadStep(1)
+ Atr_Buy_Confirm_ItemName:SetText(scan.itemName..'  (x'..plan.totalItems..')')
+ Atr_Buy_Confirm_ItemPriceText:SetText('Planned total')
+ Atr_Buy_Confirm_ItemPriceText:Show();Atr_Buy_Confirm_ItemPrice:Show()
+ MoneyFrame_Update('Atr_Buy_Confirm_ItemPrice',plan.totalCost)
+ Atr_Buy_Part1:Hide();Atr_Buy_Part2:Show()
+ progress()
+ Atr_Buy_Confirm_OKBut:Disable();Atr_Buy_Confirm_OKBut:SetText(ZT('Scanning...'))
+ if Atr_Mask then Atr_Mask:Show()end
+ Atr_Buy_Confirm_Frame:Show()
+ if Atr_StyleBuyConfirmDialog then Atr_StyleBuyConfirmDialog()end
+ queue(0)
+ return true
+end
+R.BuyBatch={Active=function()return batch~=nil end,IsPlan=function()return batch~=nil and batch.isPlan==true end,
+ StartPlan=startPlan,QueueQuery=queue,
  Debug=function()for _,line in ipairs(history)do print('Buy: '..line)end end}
 
 local function readPage()
@@ -87,7 +135,14 @@ local function exhausted()
  if (batch.page+1)*50<(total or 0)then batch.refreshed=false;queue(batch.page+1)
  elseif batch.pass==1 and batch.page>0 then batch.pass=2;batch.refreshed=true;queue(0)
  else
-  local message=batch.target and string.format('Bought %d of %d stacks. No more matching auctions are available.',batch.bought,batch.target)or ZT('No matching auctions found.')
+  local message
+  if batch.isPlan then
+   message=string.format('Bought %d of %d items (%d of %d auctions). A planned listing (%dx @ %s) is no longer available.',
+    batch.totalItemsBought,batch.totalItemsTarget,batch.totalAuctionsBought,batch.totalAuctionsTarget,
+    batch.stack,gAtrZC.priceToMoneyString(batch.price))
+  else
+   message=batch.target and string.format('Bought %d of %d stacks. No more matching auctions are available.',batch.bought,batch.target)or ZT('No matching auctions found.')
+  end
   stop(message)
  end
 end
@@ -97,7 +152,8 @@ local function readyForClick()
  batch.state='ready'
  trace('ready')
  Atr_Buy_Confirm_OKBut:Enable()
- Atr_Buy_Confirm_OKBut:SetText(batch.target and 'Buy next' or 'Buy')
+ local multi=(batch.isPlan and batch.totalAuctionsTarget>1) or (not batch.isPlan and batch.target~=nil)
+ Atr_Buy_Confirm_OKBut:SetText(multi and 'Buy next' or 'Buy')
 end
 -- Native list notifications can arrive in bursts, before owner/link metadata.
 -- Wait for a quiet, complete response instead of interpreting its first event
@@ -213,7 +269,10 @@ function Atr_ClearBuyState(...)
  batch=nil;return originalClear(...)
 end
 function Atr_Buy_Cancel(...)
- batch=nil;return originalCancel(...)
+ batch=nil
+ local res=originalCancel(...)
+ if R.ShoppingBuy and R.ShoppingBuy.Refresh then R.ShoppingBuy.Refresh()end
+ return res
 end
 local events=CreateFrame('Frame')
 for _,event in ipairs({'CHAT_MSG_SYSTEM','UI_ERROR_MESSAGE','AUCTION_HOUSE_CLOSED','ADDON_ACTION_BLOCKED','ADDON_ACTION_FORBIDDEN'})do events:RegisterEvent(event)end
@@ -245,10 +304,22 @@ events:SetScript('OnEvent',function(_,event,message,action)
  if message~=ERR_AUCTION_BID_PLACED or not ERR_AUCTION_BID_PLACED or not batch.pending then return end
  trace('accepted')
  batch.pending=nil;batch.bought=batch.bought+1
+ if batch.isPlan then
+  batch.totalAuctionsBought=batch.totalAuctionsBought+1
+  batch.totalItemsBought=batch.totalItemsBought+batch.stack
+ end
  -- Remove only this acknowledged purchase, never cumulative attempted buys.
  AuctionatorSubtractFromScan(batch.link,batch.stack,batch.price,1)
  progress()
- if batch.bought>=batch.target then stop();return end
+ if batch.bought>=batch.target then
+  if batch.isPlan and batch.stepIndex<#batch.steps then
+   loadStep(batch.stepIndex+1)
+   progress()
+   queue(0)
+   return
+  end
+  stop();return
+ end
  -- Native purchase updates can leave stale indices even when the matching
  -- count changes. Only an explicit same-page query prepares the next click.
  batch.refreshed=true;queue(batch.page)

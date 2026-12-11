@@ -108,7 +108,7 @@ local function skinLiveButtons()
     if not ok or not skins or type(skins.HandleButton)~="function" then return end
     for _,name in ipairs({
         "Atr_FullScanButton","Auctionator1Button",
-        "AuctionatorCloseButton","Atr_CancelSelectionButton","Atr_Buy1_Button",
+        "AuctionatorCloseButton","Atr_CancelSelectionButton","Atr_Buy1_Button","Atr_BuyNeed_Button",
         "Atr_Search_Button","Atr_Adv_Search_Button","Atr_Back_Button",
         "Atr_AddToSListButton","Atr_RemFromSListButton","Atr_SrchSListButton",
         "Atr_MngSListsButton","Atr_NewSListButton","Atr_SaveThisList_Button",
@@ -147,6 +147,9 @@ local function fixLayout()
     local close = AuctionatorCloseButton
     place("Atr_CancelSelectionButton", close, "RIGHT", "LEFT", -8, 0, 113, 22)
     place("Atr_Buy1_Button", Atr_CancelSelectionButton, "RIGHT", "LEFT", -8, 0, 90, 22)
+    if Atr_BuyNeed_Button then
+        place("Atr_BuyNeed_Button", Atr_Buy1_Button, "RIGHT", "LEFT", -8, 0, 110, 22)
+    end
     local money = AuctionFrameMoneyFrame
     if money then
         if not moneyOriginal then

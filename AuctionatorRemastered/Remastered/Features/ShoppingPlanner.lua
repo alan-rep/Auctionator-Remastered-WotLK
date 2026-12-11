@@ -79,6 +79,9 @@ function Atr_SetShoppingTarget(list,name,quantity)
     end
     if type(list.remasteredTargets)~="table" then list.remasteredTargets={} end
     list.remasteredTargets[list.items[index]]=quantity
+    if AuctionatorRemastered.ShoppingBuy and AuctionatorRemastered.ShoppingBuy.Refresh then
+        AuctionatorRemastered.ShoppingBuy.Refresh()
+    end
     return true
 end
 function Atr_GetShoppingTarget(list,name)
@@ -89,7 +92,7 @@ end
 
 -- Pure planning arithmetic. Unknown search terms are excluded, not treated as
 -- free items or zero inventory. Prices are always per individual item.
-function Atr_BuildShoppingPlan(list,catalog,bags,bank,includeBank)
+function Atr_BuildShoppingPlan(list,catalog,bags,bank,includeBank,bought)
     local plan={rows={},total=0,need=0,ready=0,unpriced=0,unknown=0}
     if not list then return plan end
     for _,name in ipairs(list.items) do
@@ -99,7 +102,8 @@ function Atr_BuildShoppingPlan(list,catalog,bags,bank,includeBank)
             row.bags=bags[name] or 0
             row.bank=bank and (bank[name] or 0) or nil
             row.owned=row.bags+(includeBank and row.bank or 0)
-            row.need=math.max(0,row.want-row.owned)
+            row.bought=bought and (bought[name] or 0) or 0
+            row.need=math.max(0,row.want-row.owned-row.bought)
             plan.need=plan.need+row.need
             if row.need==0 then row.cost=0;plan.ready=plan.ready+1
             elseif type(info.price)=="number" and info.price>0 then
@@ -146,6 +150,56 @@ local function captureBank()
     local config=options()
     if type(config.shoppingBanks)~="table" then config.shoppingBanks={} end
     config.shoppingBanks[bankKey()]={counts=counts,seen=time()}
+end
+
+function Atr_GetShoppingPlannerItemInfo(itemName,preferredList)
+    if type(itemName)~="string" or itemName=="" then return nil end
+    local chosenList,chosenEntry
+    local function tryList(list)
+        if not listIndex(list) then return nil end
+        local idx=Atr_SList.FindItemIndex(list,itemName)
+        if idx and idx>0 then return list,list.items[idx] end
+    end
+    if preferredList then chosenList,chosenEntry=tryList(preferredList) end
+    if not chosenList and Atr_GetCurrentShoppingList then
+        chosenList,chosenEntry=tryList(Atr_GetCurrentShoppingList())
+    end
+    if not chosenList then
+        local bestWant=-1
+        for _,saved in ipairs(AUCTIONATOR_SHOPPING_LISTS or {}) do
+            if not saved.isRecents then
+                local idx=Atr_SList.FindItemIndex(saved,itemName)
+                if idx and idx>0 then
+                    local entry=saved.items[idx]
+                    local w=Atr_GetShoppingTarget(saved,entry)
+                    if w>bestWant then bestWant=w;chosenList=saved;chosenEntry=entry end
+                end
+            end
+        end
+    end
+    local bagCounts=Atr_GetShoppingBagCounts()
+    local bankData=savedBank()
+    local include=options().shoppingIncludeBank~=false
+    local key=chosenEntry or itemName
+    local bagQty=bagCounts[key] or bagCounts[itemName] or 0
+    local bankQty=bankData and (bankData.counts[key] or bankData.counts[itemName] or 0) or nil
+    local owned=bagQty+(include and bankQty or 0)
+    local bought=Atr_GetPendingBought and (Atr_GetPendingBought(key) or Atr_GetPendingBought(itemName)) or 0
+    local want=chosenList and Atr_GetShoppingTarget(chosenList,chosenEntry) or 0
+    local need=math.max(0,want-owned-bought)
+    return {
+        onList=chosenList~=nil,
+        list=chosenList,
+        listName=chosenList and chosenList.name or nil,
+        name=key,
+        want=want,
+        bags=bagQty,
+        bank=bankQty,
+        includeBank=include,
+        owned=owned,
+        bought=bought,
+        need=need,
+    }
 end
 
 local frame,listScroll,itemScroll,status,heading,empty,renameButton,deleteButton,removeButton
@@ -209,7 +263,8 @@ renderItems=function()
             if bags[name]~=nil or (bank and bank.counts[name]~=nil) then info.known=true end
         end
     end
-    plan=Atr_BuildShoppingPlan(selectedList,catalog,bags,bank and bank.counts,include)
+    local pendingBought=Atr_GetAllPendingBought and Atr_GetAllPendingBought() or nil
+    plan=Atr_BuildShoppingPlan(selectedList,catalog,bags,bank and bank.counts,include,pendingBought)
     local database=type(gAtr_ScanDB)=="table" and gAtr_ScanDB or
         (AUCTIONATOR_PRICE_DATABASE or {})[GetRealmName().."_"..UnitFactionGroup("player")]
     local offset=math.min(FauxScrollFrame_GetOffset(itemScroll),math.max(0,#plan.rows-ROWS))
@@ -325,6 +380,9 @@ local function create()
     bankChoice:SetScript("OnClick",function(self)
         local checked=self:GetChecked()
         commitQuantity();options().shoppingIncludeBank=checked and true or false;renderItems()
+        if AuctionatorRemastered.ShoppingBuy and AuctionatorRemastered.ShoppingBuy.Refresh then
+            AuctionatorRemastered.ShoppingBuy.Refresh()
+        end
     end)
     bankChoice:SetScript("OnEnter",function(self)
         GameTooltip:SetOwner(self,"ANCHOR_RIGHT");GameTooltip:AddLine("Owned items",1,0.82,0)
@@ -399,7 +457,10 @@ local function create()
             GameTooltip:SetOwner(self,"ANCHOR_RIGHT");GameTooltip:AddLine(data.name,1,0.82,0)
             if data.info.known then
                 GameTooltip:AddLine("Bags: "..data.bags.." | Bank: "..(data.bank~=nil and data.bank or "not recorded"),1,1,1)
-                GameTooltip:AddLine("Want is your total target. Need = target minus owned; never below zero.",1,1,1,true)
+                if data.bought and data.bought>0 then
+                    GameTooltip:AddLine("Bought (in mail): "..data.bought,0.4,0.85,1)
+                end
+                GameTooltip:AddLine("Want is your total target. Need = target minus owned and bought; never below zero.",1,1,1,true)
                 GameTooltip:AddLine("Estimated cost uses Need times the last saved lowest price per item. Actual AH prices may differ.",0.8,0.8,0.8,true)
                 if data.info.historyDays and data.info.historyDays<3 then GameTooltip:AddLine("* Preliminary: fewer than 3 history days.",1,0.82,0) end
             else GameTooltip:AddLine("No exact item match. This search term is excluded from quantity and cost totals.",0.8,0.8,0.8,true) end

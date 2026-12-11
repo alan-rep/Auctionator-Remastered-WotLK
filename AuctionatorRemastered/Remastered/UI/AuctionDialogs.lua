@@ -3,6 +3,11 @@ local place=AuctionatorRemastered.UI.AuctionLayout.Place
 -- Presentation only: keep the original quantity, validation, progress and
 -- purchase handlers on the existing controls.
 local function updateBuyDialogLabels()
+    if AuctionatorRemastered.BuyBatch and AuctionatorRemastered.BuyBatch.IsPlan
+        and AuctionatorRemastered.BuyBatch.IsPlan() then
+        Atr_Buy_Confirm_ItemPriceText:SetText("Planned total")
+        return
+    end
     local pane=Atr_GetCurrentPane and Atr_GetCurrentPane()
     local scan=pane and pane.activeScan
     local data=scan and scan.sortedData and scan.sortedData[pane.currIndex]

@@ -197,6 +197,10 @@ function Atr_DisplaySlist ()
 	end
 end
 
+function Atr_GetCurrentShoppingList ()
+	return gCurrentSList;
+end
+
 
 
 -----------------------------------------

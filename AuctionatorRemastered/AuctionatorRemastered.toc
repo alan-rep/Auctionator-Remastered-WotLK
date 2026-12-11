@@ -47,6 +47,7 @@ Legacy\AuctionatorConflicts.lua
 Legacy\AuctionatorAPI.lua
 Legacy\AuctionatorConfig.lua
 Legacy\AuctionatorBuy.lua
+Remastered\Models\BuyOptimizer.lua
 Remastered\Integration\BuyBatch.lua
 
 Legacy\AuctionatorConfig.xml
@@ -89,6 +90,7 @@ Remastered\Features\Browser.lua
 Remastered\UI\Launcher.lua
 Remastered\Integration\BrowserMetadata.lua
 Remastered\Features\ShoppingPlanner.lua
+Remastered\Integration\ShoppingBuy.lua
 Remastered\Integration\AFKGuard.lua
 Remastered\Features\PriceChart.lua
 
